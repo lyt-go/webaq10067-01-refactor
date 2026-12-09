@@ -2,8 +2,14 @@
   <div class="app-shell">
     <aside class="app-side">
       <h1 class="app-title">性能剖析分析台</h1>
-      <nav class="nav-list">
-        <RouterLink v-for="item in navItems" :key="item.path" :to="item.path" class="nav-item">
+      <nav class="nav-list" aria-label="业务模块导航">
+        <RouterLink
+          v-for="item in navItems"
+          :key="item.path"
+          :to="item.path"
+          class="nav-item"
+          :data-testid="`nav-${item.path.replace(/^\//, '') || 'overview'}`"
+        >
           {{ item.label }}
         </RouterLink>
       </nav>

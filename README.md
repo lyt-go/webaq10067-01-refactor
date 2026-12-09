@@ -12,14 +12,60 @@
 ```text
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端（唯一运行单元）
-│   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/domain/           每个模块独立数据计算与状态逻辑
-│   ├── src/api/local-service.ts   本地数据服务：列表、筛选、动作流转、导出
-│   ├── src/data/             模块元数据 / 示例数据 / localStorage 持久化
+│   ├── index.html            工作台外壳入口（Vue + 路由 + 侧边导航）
+│   ├── desk.html / desk.js / profile.js   路线图册多页示例（动态 import 剖面模块）
+│   ├── src/
+│   │   ├── main.ts           启动 Vue 应用与路由
+│   │   ├── App.vue           应用外壳与模块导航（导航项带 data-testid="nav-<key>"）
+│   │   ├── router/index.ts   `/` 概览懒加载；`/:moduleKey` 统一进入入口宿主
+│   │   ├── components/ModuleEntryRoute.vue  入口宿主：加载态 / 失败重试 / 返回安全
+│   │   ├── entries/
+│   │   │   ├── entry-loader.ts   import.meta.glob 分块表 + 代次守卫 EntryLoadController
+│   │   │   ├── create-module-page.ts  把模块 key 与深链 query 传给共享工作台
+│   │   │   ├── history-marker.ts     失败访问的 history.state / sessionStorage 标记
+│   │   │   └── pages/<key>.ts         每个模块一个入口 chunk：登记 meta/seed/domain
+│   │   ├── views/WorkbenchView.vue   全部模块共享工作台（表格、筛选、动作、弹窗）
+│   │   ├── api/local-service.ts      本地数据服务：列表、筛选、动作流转、导出（按入口登记的领域）
+│   │   ├── api/overview-service.ts   运营概览专用：全量目录 + 全量种子（独立懒加载块）
+│   │   ├── data/
+│   │   │   ├── modules.ts            全量模块目录（仅概览懒加载块引用）
+│   │   │   ├── meta/<key>.ts         各模块元数据（随入口 chunk 加载）
+│   │   │   ├── seed.ts               全量示例数据聚合（仅概览首访播种）
+│   │   │   ├── seed-data/<key>.ts    各模块示例数据（随入口 chunk 加载）
+│   │   │   ├── module-runtime.ts     入口运行时注册表（meta + domain）
+│   │   │   └── local-store.ts        localStorage 持久化与按入口种子登记
+│   │   ├── domain/<模块>.ts          每个模块独立的数据计算与状态逻辑
+│   │   └── vite.config.ts            多页输入 + manualChunks（vendor/workbench/entry-<key>）
 │   └── vite.config.ts        dev server 配置（open: false，无 /api 代理）
 ├── .gitignore
 └── docker-compose.yml
 ```
+
+## 入口分包与首屏传输
+
+生产构建按业务入口拆分脚本：外壳只静态加载 `vendor`（Vue + vue-router）与 `app`
+（外壳、路由、入口宿主）；直达 `/profile`、`/chunk` 时才动态加载
+`workbench`（共享工作台 + 数据服务）、`data-store` 与对应的 `entry-<key>`
+（该模块的元数据、种子与领域办理逻辑）。资源捆包入口会连带登记拆包分片种子，
+保证“确认捆包 → 同步待确认分片 → 清单继续办理”在同一浏览器会话内闭环。
+
+在禁用缓存的全新页面中分别直达 `/profile` 与 `/chunk`，从打开链接到首批记录的
+动作按钮可操作，脚本传输量（Resource Timing `transferSize`，`vite preview`
+自带 gzip）均约 51 KB，低于 55000 B 上限。
+
+并发与失败语义：
+
+- 先点资源捆包、趁其入口脚本在途再点拆包分片时，`EntryLoadController` 的代次
+  令牌与宿主卸载守卫会丢弃迟到响应，最后一次选择始终获胜，旧入口记录不会进入新页面。
+- 目标入口脚本加载失败时显示错误面板与“重试”按钮（`data-testid="entry-retry"`）；
+  重试在原目标 `/<key>` 整页重载（浏览器会缓存同一失败模块 URL 的拒绝结果，
+  同 URL 再 import 不会重新请求），成功后仍可办理同一笔待确认记录。
+- 失败的历史访问会写入 `history.state` 与 `sessionStorage` 标记；浏览器返回
+  （含整页返回后的 `back_forward` 重载）时恢复失败面板，不会自动变成可办理页面，
+  直到用户在原目标显式重试成功。
+- 资源捆包行提供“查看关联分片”（`data-testid="related-chunk-<id>"`），跳转
+  `/chunk?bundle=<捆包名称>` 并按“所属捆包”预筛，只展示该捆包实际关联的分片。
+
 
 ## 启动
 

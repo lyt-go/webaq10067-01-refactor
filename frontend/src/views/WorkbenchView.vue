@@ -31,7 +31,7 @@
       </article>
     </div>
 
-    <div v-if="crossModuleData" class="cross-module-panel">
+    <div v-if="crossModuleData.length" class="cross-module-panel">
       <h3>跨模块关联分析</h3>
       <div class="cross-grid">
         <article v-for="item in crossModuleData" :key="item.name" class="cross-card">
@@ -55,6 +55,18 @@
       <span v-for="item in statusSummary" :key="item.status" class="legend-item">
         {{ item.status }}：{{ item.count }}
       </span>
+    </p>
+
+    <p v-if="activeCrossFilter" class="cross-filter-chip" data-testid="cross-filter-chip">
+      <span>{{ activeCrossFilter.label }}（仅显示实际关联记录）</span>
+      <button
+        class="link"
+        type="button"
+        data-testid="clear-cross-filter"
+        @click="clearCrossFilter"
+      >
+        查看全部{{ meta.name }}
+      </button>
     </p>
 
     <form class="filter-bar" @submit.prevent="reload">
@@ -88,6 +100,24 @@
               @click="runAction(action, row)"
             >
               {{ action }}
+            </button>
+            <button
+              v-if="meta.key === 'bundle'"
+              class="link cross-link"
+              type="button"
+              :data-testid="`related-chunk-${row.id}`"
+              @click="openRelated(relatedChunkTarget(row))"
+            >
+              查看关联分片
+            </button>
+            <button
+              v-else-if="meta.key === 'chunk'"
+              class="link cross-link"
+              type="button"
+              :data-testid="`related-bundle-${row.id}`"
+              @click="openRelated(relatedBundleTarget(row))"
+            >
+              查看所属捆包
             </button>
           </td>
         </tr>
@@ -131,6 +161,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import {
   createEntry,
@@ -147,12 +178,16 @@ import {
 } from '@/api/local-service'
 import type { EntryRow } from '@/data/types'
 
-const props = defineProps<{ moduleKey: string }>()
+const props = withDefaults(
+  defineProps<{ moduleKey: string; initialFilters?: Record<string, string> }>(),
+  { initialFilters: () => ({}) },
+)
+const router = useRouter()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
-const filters = ref<Record<string, string>>({})
+const filters = ref<Record<string, string>>({ ...props.initialFilters })
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
@@ -160,6 +195,32 @@ const createValues = ref<Record<string, string>>({})
 const crossModuleData = ref<{ name: string; count: number }[]>([])
 const aggregationData = ref<Record<string, unknown> | null>(null)
 const anomalies = ref<{ rowId: number; message: string }[]>([])
+
+// 资源捆包 → 拆包分片：跳到分片清单并按该捆包名称预筛，
+// 操作员可直接继续办理这笔捆包实际关联的待确认分片。
+function relatedChunkTarget(row: EntryRow): string {
+  const bundleName = String(row['捆包名称'] ?? '').trim()
+  return bundleName ? `/chunk?bundle=${encodeURIComponent(bundleName)}` : '/chunk'
+}
+
+function relatedBundleTarget(row: EntryRow): string {
+  const bundleName = String(row['所属捆包'] ?? '').trim()
+  return bundleName ? `/bundle?bundle=${encodeURIComponent(bundleName)}` : '/bundle'
+}
+
+function openRelated(target: string) {
+  void router.push(target)
+}
+
+const activeCrossFilter = computed(() => {
+  if (props.moduleKey === 'chunk' && filters.value['所属捆包']?.trim()) {
+    return { label: `关联捆包：${filters.value['所属捆包'].trim()}`, field: '所属捆包' }
+  }
+  if (props.moduleKey === 'bundle' && filters.value['捆包名称']?.trim()) {
+    return { label: `关联捆包：${filters.value['捆包名称'].trim()}`, field: '捆包名称' }
+  }
+  return null
+})
 
 const flatAggregations = computed(() => {
   if (!aggregationData.value) return {}
@@ -195,6 +256,16 @@ const statusSummary = computed(() =>
 function resetFilters() {
   filters.value = {}
   void reload()
+}
+
+function clearCrossFilter() {
+  filters.value = {}
+  void router.replace({ path: routePathWithoutQuery() })
+  void reload()
+}
+
+function routePathWithoutQuery(): string {
+  return props.moduleKey === 'chunk' ? '/chunk' : props.moduleKey === 'bundle' ? '/bundle' : `/${props.moduleKey}`
 }
 
 async function exportRows() {
@@ -363,6 +434,27 @@ onMounted(reload)
   color: #dc2626;
   font-size: 13px;
   padding: 4px 0;
+}
+.cross-filter-chip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: #eef6f0;
+  border: 1px solid #b9d6c2;
+  border-radius: 8px;
+  color: #163e32;
+  font-size: 13px;
+}
+.cross-filter-chip .link {
+  font-size: 13px;
+  font-weight: 600;
+}
+.cross-link {
+  margin-left: 4px;
+  font-weight: 600;
 }
 .page-actions button {
   margin-right: 6px;

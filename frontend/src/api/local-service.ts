@@ -1,14 +1,11 @@
-import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
-import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
-import { domainFor } from '@/domain'
+import type { ActionResult, EntryRow, ModuleMeta, PageResult } from '@/data/types'
+import { moduleRuntime, registeredModuleKeys } from '@/data/module-runtime'
 
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
 
 export function moduleMeta(key: string): ModuleMeta {
-  const meta = MODULE_BY_KEY.get(key)
-  if (!meta) throw new Error(`没有登记名为 ${key} 的业务模块`)
-  return meta
+  return moduleRuntime(key).meta
 }
 
 export function filterRows(rows: EntryRow[], filters: Record<string, string>): EntryRow[] {
@@ -25,8 +22,9 @@ export function listEntries(key: string, filters: Record<string, string> = {}): 
 }
 
 export function createEntry(key: string, values: Record<string, string>): ActionResult {
-  const meta = moduleMeta(key)
-  const domain = domainFor(key)
+  const runtime = moduleRuntime(key)
+  const meta = runtime.meta
+  const domain = runtime.domain
   const missing = domain.validate(values)
   if (missing.length) {
     return { ok: false, message: `校验失败：${missing.join('、')}` }
@@ -53,8 +51,9 @@ export function createEntry(key: string, values: Record<string, string>): Action
 }
 
 export function runAction(key: string, id: number, action: string): ActionResult {
-  const meta = moduleMeta(key)
-  const domain = domainFor(key)
+  const runtime = moduleRuntime(key)
+  const meta = runtime.meta
+  const domain = runtime.domain
   const target = domain.actionTarget(action)
   if (!target) return { ok: false, message: `${meta.entity}没有登记「${action}」这个动作` }
   const rows = listRows(key)
@@ -171,7 +170,7 @@ export function exportEntries(key: string, filters: Record<string, string> = {})
   for (const row of filterRows(listRows(key), filters)) {
     lines.push([row.id, ...meta.fields.map((field) => String(row[field] ?? '')), row.status].map(csvCell).join(','))
   }
-  return { filename: `${meta.key}.csv`, content: `\uFEFF${lines.join('\n')}` }
+  return { filename: `${meta.key}.csv`, content: `﻿${lines.join('\n')}` }
 }
 
 export function downloadEntries(key: string, filters: Record<string, string> = {}): void {
@@ -191,13 +190,18 @@ export function exportAllModules(): { filename: string; content: string } {
   const allModuleRows = allRows()
   const lines: string[] = ['module,id,status,']
   for (const [key, rows] of Object.entries(allModuleRows)) {
-    const meta = moduleMeta(key)
-    if (!lines.length) lines.push(`module,id,${meta.fields.join(',')},status`)
+    let meta: ModuleMeta | undefined
+    try {
+      meta = moduleMeta(key)
+    } catch {
+      meta = undefined
+    }
+    if (!lines.length) lines.push(`module,id,${meta?.fields.join(',') ?? ''},status`)
     for (const row of rows) {
-      lines.push([key, row.id, ...meta.fields.map(f => String(row[f] ?? '')), row.status].map(csvCell).join(','))
+      lines.push([key, row.id, ...(meta?.fields.map(f => String(row[f] ?? '')) ?? []), row.status].map(csvCell).join(','))
     }
   }
-  return { filename: 'all-modules-export.csv', content: `\uFEFF${lines.join('\n')}` }
+  return { filename: 'all-modules-export.csv', content: `﻿${lines.join('\n')}` }
 }
 
 export function exportJSON(key: string, filters: Record<string, string> = {}): string {
@@ -205,48 +209,30 @@ export function exportJSON(key: string, filters: Record<string, string> = {}): s
   return JSON.stringify({ module: key, exportedAt: new Date().toISOString(), count: rows.length, rows }, null, 2)
 }
 
-export function loadOverview(): OverviewResult {
-  const rows = allRows()
-  const modules = [...MODULE_BY_KEY.values()].map((meta) => {
-    const entries = rows[meta.key] ?? []
-    return {
-      name: meta.name,
-      created: entries.length,
-      pending: entries.filter((row) => row.pending).length,
-      abnormal: entries.filter((row) => row.abnormal).length,
-    }
-  })
-  const cards = [
-    { label: '业务模块', value: modules.length },
-    { label: '登记总量', value: modules.reduce((sum, item) => sum + item.created, 0) },
-    { label: '待处理', value: modules.reduce((sum, item) => sum + item.pending, 0) },
-    { label: '异常量', value: modules.reduce((sum, item) => sum + item.abnormal, 0) },
-  ]
-  return { cards, modules }
-}
-
+/**
+ * 跨模块分析只统计当前会话已登记的入口领域；直达单个入口时不会为了
+ * 一张辅助面板把其余 17 个领域模块拉进首屏脚本。
+ */
 export function crossModuleAnalysis(): { key: string; name: string; crossCheckCount: number }[] {
-  const modules = [...MODULE_BY_KEY.values()]
-  return modules.map(meta => {
-    const rows = listRows(meta.key)
+  return registeredModuleKeys().map((key) => {
+    const runtime = moduleRuntime(key)
+    const rows = listRows(key)
     let crossCheckCount = 0
-    const domain = domainFor(meta.key)
-    if (domain.validateCrossModule) {
+    if (runtime.domain.validateCrossModule) {
       for (const row of rows) {
         const values: Record<string, string> = {}
-        for (const field of meta.fields) {
+        for (const field of runtime.meta.fields) {
           values[field] = String(row[field] ?? '')
         }
-        const issues = domain.validateCrossModule(values)
-        crossCheckCount += issues.length
+        crossCheckCount += runtime.domain.validateCrossModule(values).length
       }
     }
-    return { key: meta.key, name: meta.name, crossCheckCount }
+    return { key, name: runtime.meta.name, crossCheckCount }
   })
 }
 
 export function detectAnomalies(key: string): { rowId: number; message: string }[] {
-  const domain = domainFor(key)
+  const domain = moduleRuntime(key).domain
   if (domain.detectAnomalies) {
     return domain.detectAnomalies(listRows(key))
   }
@@ -254,7 +240,7 @@ export function detectAnomalies(key: string): { rowId: number; message: string }
 }
 
 export function getAggregations(key: string): Record<string, unknown> | null {
-  const domain = domainFor(key)
+  const domain = moduleRuntime(key).domain
   if (domain.aggregations) {
     return domain.aggregations(listRows(key))
   }
